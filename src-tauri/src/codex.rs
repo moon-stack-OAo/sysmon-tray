@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, SharedConfig};
+use crate::config::{default_codex_refresh_secs, AppConfig, SharedConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 use tauri_plugin_notification::NotificationExt;
 
-const REFRESH_SECS: u64 = 120;
+const MAX_RETRY_SECS: u64 = 120;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,16 +33,32 @@ pub struct QuotaBucket {
     pub windows: Vec<QuotaWindow>,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaSnapshot {
     pub enabled: bool,
+    pub refresh_secs: u64,
     pub refreshing: bool,
     pub stale: bool,
     pub observed_at_ms: Option<u64>,
     pub next_refresh_at_ms: Option<u64>,
     pub error: Option<String>,
     pub buckets: Vec<QuotaBucket>,
+}
+
+impl Default for QuotaSnapshot {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            refresh_secs: default_codex_refresh_secs(),
+            refreshing: false,
+            stale: false,
+            observed_at_ms: None,
+            next_refresh_at_ms: None,
+            error: None,
+            buckets: Vec::new(),
+        }
+    }
 }
 
 impl QuotaSnapshot {
@@ -80,11 +96,10 @@ fn now_ms() -> u64 {
 
 fn retry_delay_secs(failures: u32) -> u64 {
     match failures {
-        0 => REFRESH_SECS,
         1 => 15,
         2 => 30,
         3 => 60,
-        _ => REFRESH_SECS,
+        _ => MAX_RETRY_SECS,
     }
 }
 
@@ -458,8 +473,10 @@ impl CodexMonitor {
         }
         true
     }
-    pub fn settings_changed(&self, enabled: bool) {
+    pub fn settings_changed(&self, enabled: bool, refresh_secs: u64) {
         if let Ok(mut state) = self.state.lock() {
+            let interval_changed = state.refresh_secs != refresh_secs;
+            state.refresh_secs = refresh_secs;
             if state.enabled != enabled {
                 self.epoch.fetch_add(1, Ordering::AcqRel);
                 state.enabled = enabled;
@@ -467,6 +484,9 @@ impl CodexMonitor {
                 state.next_refresh_at_ms = None;
                 state.error = None;
                 self.manual_requested.store(false, Ordering::Release);
+            } else if interval_changed && enabled && !state.refreshing && state.error.is_none() {
+                state.next_refresh_at_ms = Some(now_ms());
+                self.manual_requested.store(true, Ordering::Release);
             }
         }
         self.wake();
@@ -501,7 +521,7 @@ impl CodexMonitor {
                 state.buckets = buckets;
                 state.observed_at_ms = Some(now_ms());
                 state.error = None;
-                REFRESH_SECS
+                state.refresh_secs
             }
             Ok(None) => return None,
             Err(error) => {
@@ -662,7 +682,7 @@ pub fn start_worker(
     receiver: mpsc::Receiver<()>,
 ) {
     if let Ok(config) = app.state::<SharedConfig>().lock() {
-        monitor.settings_changed(config.codex_enabled);
+        monitor.settings_changed(config.codex_enabled, config.codex_refresh_secs);
     }
     let owner = Arc::clone(&monitor);
     let worker = std::thread::spawn(move || {
@@ -836,7 +856,7 @@ mod tests {
     fn disabling_interrupts_initialize_and_quota_waits_without_reconnecting() {
         for method in ["initialize", "account/rateLimits/read"] {
             let (monitor, _receiver) = CodexMonitor::new();
-            monitor.settings_changed(true);
+            monitor.settings_changed(true, default_codex_refresh_secs());
             let expected = monitor.epoch.load(Ordering::Acquire);
             let (entered, waiting) = mpsc::channel();
             let (sender, messages) = mpsc::channel();
@@ -862,7 +882,7 @@ mod tests {
                 result
             });
             waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-            monitor.settings_changed(false);
+            monitor.settings_changed(false, default_codex_refresh_secs());
             assert_eq!(worker.join().unwrap(), Ok(None));
             drop(sender);
             let state = monitor.snapshot();
@@ -875,7 +895,7 @@ mod tests {
     #[test]
     fn disable_after_failure_prevents_reconnect_and_drops_old_connection() {
         let (monitor, _receiver) = CodexMonitor::new();
-        monitor.settings_changed(true);
+        monitor.settings_changed(true, default_codex_refresh_secs());
         let cancellation = monitor.cancellation(monitor.epoch.load(Ordering::Acquire));
         struct Connection(Arc<AtomicBool>);
         impl Drop for Connection {
@@ -890,7 +910,7 @@ mod tests {
             &cancellation,
             || panic!("关闭后不应重连"),
             |_| {
-                monitor.settings_changed(false);
+                monitor.settings_changed(false, default_codex_refresh_secs());
                 Err("连接失败".to_string())
             },
         );
@@ -902,7 +922,7 @@ mod tests {
     #[test]
     fn rapid_disable_enable_discards_old_results_and_recovers_immediately() {
         let (monitor, _receiver) = CodexMonitor::new();
-        monitor.settings_changed(true);
+        monitor.settings_changed(true, default_codex_refresh_secs());
         let old_epoch = monitor.epoch.load(Ordering::Acquire);
         let mut failures = 3;
         let buckets = normalize_quota(&json!({"rateLimits":{"primary":{"usedPercent":81,"resetsAt":2000000000u64}}})).unwrap();
@@ -912,8 +932,8 @@ mod tests {
             &monitor.cancellation(old_epoch),
             || panic!("旧请求不应重连"),
             |_| {
-                monitor.settings_changed(false);
-                monitor.settings_changed(true);
+                monitor.settings_changed(false, default_codex_refresh_secs());
+                monitor.settings_changed(true, default_codex_refresh_secs());
                 Ok(Some(buckets.clone()))
             },
         );
@@ -946,7 +966,7 @@ mod tests {
         );
         assert_eq!(
             monitor.commit_query(epoch, result, &mut failures),
-            Some(REFRESH_SECS)
+            Some(default_codex_refresh_secs())
         );
         assert_eq!(failures, 0);
         assert_eq!(
@@ -959,12 +979,12 @@ mod tests {
     #[test]
     fn queued_response_from_old_epoch_is_not_accepted_after_reenable() {
         let (monitor, _receiver) = CodexMonitor::new();
-        monitor.settings_changed(true);
+        monitor.settings_changed(true, default_codex_refresh_secs());
         let epoch = monitor.epoch.load(Ordering::Acquire);
         let (sender, messages) = mpsc::channel();
         sender.send(json!({"id":1,"result":{"old":true}})).unwrap();
-        monitor.settings_changed(false);
-        monitor.settings_changed(true);
+        monitor.settings_changed(false, default_codex_refresh_secs());
+        monitor.settings_changed(true, default_codex_refresh_secs());
         assert_eq!(
             wait_response(&messages, 1, &monitor.cancellation(epoch)),
             Ok(None)
@@ -980,7 +1000,7 @@ mod tests {
     #[test]
     fn shutdown_interrupts_wait_and_rejects_late_worker_commit() {
         let (monitor, _receiver) = CodexMonitor::new();
-        monitor.settings_changed(true);
+        monitor.settings_changed(true, default_codex_refresh_secs());
         let epoch = monitor.epoch.load(Ordering::Acquire);
         let (entered, waiting) = mpsc::channel();
         let (sender, messages) = mpsc::channel();
@@ -1014,13 +1034,161 @@ mod tests {
             vec![120, 15, 30, 60, 120, 120]
         );
         assert_eq!(retry_delay_secs(u32::MAX), 120);
-        assert_eq!(retry_delay_secs(0), REFRESH_SECS);
+        assert_eq!(retry_delay_secs(0), MAX_RETRY_SECS);
+    }
+
+    #[test]
+    fn success_uses_each_applied_interval_and_failures_keep_independent_backoff() {
+        for secs in [120, 5, 1] {
+            let (monitor, _receiver) = CodexMonitor::new();
+            monitor.settings_changed(true, secs);
+            let epoch = monitor.epoch.load(Ordering::Acquire);
+            let mut failures = 0;
+            for delay in [15, 30, 60, 120, 120] {
+                assert_eq!(
+                    monitor.commit_query(epoch, Err("查询失败".to_string()), &mut failures),
+                    Some(delay)
+                );
+            }
+            let before = now_ms();
+            assert_eq!(
+                monitor.commit_query(epoch, Ok(Some(Vec::new())), &mut failures),
+                Some(secs)
+            );
+            let after = now_ms();
+            let snapshot = monitor.snapshot();
+            assert_eq!(failures, 0);
+            assert!(snapshot.error.is_none());
+            assert_eq!(snapshot.refresh_secs, secs);
+            let next = snapshot.next_refresh_at_ms.unwrap();
+            assert!(next >= before + secs * 1000 && next <= after + secs * 1000);
+            assert_eq!(
+                serde_json::to_value(&snapshot).unwrap()["refreshSecs"],
+                secs
+            );
+        }
+    }
+
+    #[test]
+    fn idle_interval_change_requests_one_refresh_without_resetting_connection_epoch() {
+        let (monitor, receiver) = CodexMonitor::new();
+        monitor.settings_changed(true, 120);
+        let epoch = monitor.epoch.load(Ordering::Acquire);
+        let mut failures = 0;
+        monitor
+            .commit_query(epoch, Ok(Some(Vec::new())), &mut failures)
+            .unwrap();
+        receiver.try_recv().unwrap();
+        let before = now_ms();
+        monitor.settings_changed(true, 5);
+        monitor.settings_changed(true, 1);
+        assert_eq!(monitor.epoch.load(Ordering::Acquire), epoch);
+        assert!(!monitor.cancellation(epoch).cancelled());
+        let snapshot = monitor.snapshot();
+        assert_eq!(snapshot.refresh_secs, 1);
+        assert!(snapshot.next_refresh_at_ms.unwrap() >= before);
+        assert!(snapshot.next_refresh_at_ms.unwrap() <= now_ms());
+        assert!(monitor.manual_requested.swap(false, Ordering::AcqRel));
+        assert!(!monitor.manual_requested.swap(false, Ordering::AcqRel));
+        assert!(receiver.try_recv().is_ok());
+        assert!(receiver.try_recv().is_err());
+        monitor.settings_changed(true, 1);
+        assert!(!monitor.manual_requested.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn inflight_interval_change_keeps_query_and_schedules_latest_interval() {
+        let (monitor, _receiver) = CodexMonitor::new();
+        monitor.settings_changed(true, 120);
+        let epoch = monitor.epoch.load(Ordering::Acquire);
+        monitor.state.lock().unwrap().refreshing = true;
+        let cancellation = monitor.cancellation(epoch);
+        let mut connection = Some(());
+        let result = query_with_reconnect(
+            &mut connection,
+            &cancellation,
+            || panic!("间隔切换不应重连"),
+            |_| {
+                monitor.settings_changed(true, 5);
+                monitor.settings_changed(true, 1);
+                assert!(!cancellation.cancelled());
+                assert!(!monitor.manual_requested.load(Ordering::Acquire));
+                assert!(monitor.snapshot().refreshing);
+                Ok(Some(Vec::new()))
+            },
+        );
+        assert!(connection.is_some());
+        assert_eq!(monitor.epoch.load(Ordering::Acquire), epoch);
+        let mut failures = 0;
+        assert_eq!(monitor.commit_query(epoch, result, &mut failures), Some(1));
+        assert!(!monitor.snapshot().refreshing);
+        assert!(!monitor.manual_requested.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn interval_saves_during_failure_preserve_deadline_and_retry_count() {
+        let (monitor, _receiver) = CodexMonitor::new();
+        monitor.settings_changed(true, 120);
+        let epoch = monitor.epoch.load(Ordering::Acquire);
+        let mut failures = 0;
+        assert_eq!(
+            monitor.commit_query(epoch, Err("查询失败".to_string()), &mut failures),
+            Some(15)
+        );
+        let deadline = monitor.snapshot().next_refresh_at_ms;
+        for secs in [5, 1, 120] {
+            monitor.settings_changed(true, secs);
+            let snapshot = monitor.snapshot();
+            assert_eq!(snapshot.refresh_secs, secs);
+            assert_eq!(snapshot.next_refresh_at_ms, deadline);
+            assert_eq!(snapshot.error.as_deref(), Some("查询失败"));
+            assert!(!snapshot.refreshing);
+            assert!(!monitor.manual_requested.load(Ordering::Acquire));
+            assert_eq!(monitor.epoch.load(Ordering::Acquire), epoch);
+        }
+        assert_eq!(
+            monitor.commit_query(epoch, Err("再次失败".to_string()), &mut failures),
+            Some(30)
+        );
+        assert_eq!(failures, 2);
+        monitor.settings_changed(true, 1);
+        assert_eq!(
+            monitor.commit_query(epoch, Ok(Some(Vec::new())), &mut failures),
+            Some(1)
+        );
+        assert_eq!(failures, 0);
+    }
+
+    #[test]
+    fn disabled_interval_changes_wait_for_reenable_and_keep_cancellation_semantics() {
+        let (monitor, _receiver) = CodexMonitor::new();
+        assert_eq!(monitor.snapshot().refresh_secs, 120);
+        monitor.settings_changed(false, 5);
+        assert_eq!(monitor.snapshot().refresh_secs, 5);
+        assert!(!monitor.manual_requested.load(Ordering::Acquire));
+        assert!(monitor.snapshot().next_refresh_at_ms.is_none());
+        monitor.settings_changed(true, 5);
+        let epoch = monitor.epoch.load(Ordering::Acquire);
+        monitor.state.lock().unwrap().refreshing = true;
+        monitor.settings_changed(false, 1);
+        assert!(monitor.cancellation(epoch).cancelled());
+        let mut failures = 0;
+        assert_eq!(
+            monitor.commit_query(epoch, Ok(Some(Vec::new())), &mut failures),
+            None
+        );
+        monitor.settings_changed(true, 1);
+        let epoch = monitor.epoch.load(Ordering::Acquire);
+        assert_eq!(
+            monitor.commit_query(epoch, Ok(Some(Vec::new())), &mut failures),
+            Some(1)
+        );
     }
 
     #[test]
     fn manual_sync_is_immediate_and_coalesces_repeated_clicks() {
         let (monitor, receiver) = CodexMonitor::new();
-        monitor.settings_changed(true);
+        monitor.settings_changed(true, default_codex_refresh_secs());
         {
             let mut state = monitor.state.lock().unwrap();
             state.observed_at_ms = Some(now_ms());
@@ -1042,13 +1210,13 @@ mod tests {
     fn disabled_or_stopped_monitor_does_not_accept_sync_requests() {
         let (monitor, _receiver) = CodexMonitor::new();
         assert!(!monitor.refresh());
-        monitor.settings_changed(true);
+        monitor.settings_changed(true, default_codex_refresh_secs());
         assert!(monitor.refresh());
-        monitor.settings_changed(false);
+        monitor.settings_changed(false, default_codex_refresh_secs());
         assert!(!monitor.snapshot().refreshing);
         assert!(!monitor.manual_requested.load(Ordering::Acquire));
         assert!(!monitor.refresh());
-        monitor.settings_changed(true);
+        monitor.settings_changed(true, default_codex_refresh_secs());
         monitor.shutdown();
         assert!(!monitor.refresh());
     }
@@ -1056,7 +1224,7 @@ mod tests {
     #[test]
     fn stopped_worker_reports_failure_instead_of_staying_busy() {
         let (monitor, receiver) = CodexMonitor::new();
-        monitor.settings_changed(true);
+        monitor.settings_changed(true, default_codex_refresh_secs());
         drop(receiver);
         assert!(!monitor.refresh());
         let state = monitor.snapshot();

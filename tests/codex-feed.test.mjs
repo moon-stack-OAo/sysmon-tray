@@ -27,8 +27,10 @@ function fixture(deferred = false) {
       writes++;
     },
   };
+  const interval = { textContent: '' };
   const snapshot = {
     enabled: true,
+    refreshSecs: 120,
     refreshing: false,
     stale: false,
     observedAtMs: Date.now(),
@@ -69,7 +71,11 @@ function fixture(deferred = false) {
       throw Error(name);
     },
     document: {
-      querySelectorAll: (selector) => (selector === '[data-codex-value="primary"]' ? [value] : []),
+      querySelectorAll: (selector) => {
+        if (selector === '[data-codex-value="primary"]') return [value];
+        if (selector === '[data-codex-refresh-interval]') return [interval];
+        return [];
+      },
     },
     window: {
       setInterval(fn, ms) {
@@ -88,6 +94,7 @@ function fixture(deferred = false) {
   module.exports.initializeCodex();
   return {
     snapshot,
+    interval,
     events,
     timers,
     get calls() {
@@ -130,6 +137,23 @@ test('Codex does no cache polling or countdown rendering while hidden, resumes i
   f.timers.get(1000)();
   assert.equal(f.writes, before);
 });
+test('Codex interval hint tracks applied snapshots without changing cache polling cadence', async () => {
+  const f = fixture();
+  f.show(true);
+  await settle();
+  for (const seconds of [120, 5, 1]) {
+    f.snapshot.refreshSecs = seconds;
+    f.events.get('codex-settings-changed')();
+    await settle();
+    assert.equal(f.interval.textContent, `每 ${seconds} 秒同步`);
+  }
+  assert.deepEqual([...f.timers.keys()], [60000, 1000]);
+  f.snapshot.enabled = false;
+  f.events.get('codex-settings-changed')();
+  await settle();
+  assert.equal(f.interval.textContent, '自动同步已关闭');
+});
+
 test('Codex drops hidden responses and releases timers and listeners on unload', async () => {
   const f = fixture(true);
   await settle();

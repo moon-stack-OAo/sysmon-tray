@@ -16,7 +16,8 @@ const code = ts.transpileModule(
   source.statements
     .filter(
       (node) =>
-        ts.isFunctionDeclaration(node) && ['showTab', 'bindSettingsUi'].includes(node.name?.text),
+        ts.isFunctionDeclaration(node) &&
+        ['showTab', 'updateCodexRefreshControl', 'bindSettingsUi'].includes(node.name?.text),
     )
     .map((node) => node.getText(source))
     .join('\n'),

@@ -43,6 +43,7 @@ interface AppConfig {
   lhmBaseUrl: string;
   overlayEnabled: boolean;
   codexEnabled: boolean;
+  codexRefreshSecs: number;
   autostartEnabled: boolean;
   overlayAutoHide: boolean;
   overlayClickThrough: boolean;
@@ -864,6 +865,7 @@ interface SettingsFormValues {
   lhmBaseUrl?: string;
   overlayEnabled?: boolean;
   codexEnabled?: boolean;
+  codexRefreshSecs?: number;
   autostartEnabled?: boolean;
   overlayAutoHide?: boolean;
   overlayClickThrough?: boolean;
@@ -888,6 +890,7 @@ function fillSettingsForm(values: SettingsFormValues) {
     lhmBaseUrl,
     overlayEnabled,
     codexEnabled,
+    codexRefreshSecs,
     autostartEnabled,
     overlayAutoHide,
     overlayClickThrough,
@@ -913,6 +916,11 @@ function fillSettingsForm(values: SettingsFormValues) {
   const overlay = document.querySelector('#setting-overlay') as HTMLInputElement | null;
   const codex = document.querySelector('#setting-codex') as HTMLInputElement | null;
   if (codex && codexEnabled !== undefined) codex.checked = codexEnabled;
+  const codexRefresh = document.querySelector<HTMLSelectElement>('#setting-codex-refresh');
+  if (codexRefresh && codexRefreshSecs !== undefined) {
+    codexRefresh.value = String(codexRefreshSecs);
+  }
+  updateCodexRefreshControl();
   const autostart = document.querySelector('#setting-autostart') as HTMLInputElement | null;
   const overlayAutoHideEl = document.querySelector(
     '#setting-overlay-auto-hide',
@@ -1046,6 +1054,17 @@ function readOverlayEnabled(): boolean {
   return overlay?.checked ?? false;
 }
 
+function updateCodexRefreshControl() {
+  const codex = document.querySelector<HTMLInputElement>('#setting-codex');
+  const refresh = document.querySelector<HTMLSelectElement>('#setting-codex-refresh');
+  if (refresh) refresh.disabled = !(codex?.checked ?? true);
+}
+
+function readCodexRefreshSecs(): number {
+  const refresh = document.querySelector<HTMLSelectElement>('#setting-codex-refresh');
+  return Number(refresh?.value ?? 120);
+}
+
 function readAutostartEnabled(): boolean {
   const autostart = document.querySelector('#setting-autostart') as HTMLInputElement | null;
   return autostart?.checked ?? false;
@@ -1141,6 +1160,7 @@ interface AppliedSettings {
   lhmBaseUrl: string;
   overlayEnabled: boolean;
   codexEnabled: boolean;
+  codexRefreshSecs: number;
   autostartEnabled: boolean;
   overlayAutoHide: boolean;
   overlayClickThrough: boolean;
@@ -1168,6 +1188,7 @@ async function loadSettingsForm() {
     lhmBaseUrl: cfg.lhmBaseUrl,
     overlayEnabled: cfg.overlayEnabled,
     codexEnabled: cfg.codexEnabled,
+    codexRefreshSecs: cfg.codexRefreshSecs,
     autostartEnabled: cfg.autostartEnabled,
     overlayAutoHide: cfg.overlayAutoHide,
     overlayClickThrough: cfg.overlayClickThrough,
@@ -1200,6 +1221,7 @@ function fillSettingsFormFromApplied(applied: AppliedSettings) {
     lhmBaseUrl: applied.lhmBaseUrl,
     overlayEnabled: applied.overlayEnabled,
     codexEnabled: applied.codexEnabled,
+    codexRefreshSecs: applied.codexRefreshSecs,
     autostartEnabled: applied.autostartEnabled,
     overlayAutoHide: applied.overlayAutoHide,
     overlayClickThrough: applied.overlayClickThrough,
@@ -1315,6 +1337,11 @@ async function switchTab(tab: TabId) {
 }
 
 function bindSettingsUi() {
+  document
+    .querySelector<HTMLInputElement>('#setting-codex')
+    ?.addEventListener('change', updateCodexRefreshControl);
+  updateCodexRefreshControl();
+
   const closeBtn = document.querySelector<HTMLButtonElement>('#btn-close-settings');
   closeBtn?.addEventListener('click', async () => {
     if (closeBtn.disabled) return;
@@ -1390,6 +1417,7 @@ function bindSettingsUi() {
           lhmBaseUrl: readLhmBaseUrl(),
           overlayEnabled: readOverlayEnabled(),
           codexEnabled: document.querySelector<HTMLInputElement>('#setting-codex')?.checked ?? true,
+          codexRefreshSecs: readCodexRefreshSecs(),
           autostartEnabled: readAutostartEnabled(),
           overlayAutoHide: readOverlayAutoHide(),
           overlayClickThrough: readOverlayClickThrough(),

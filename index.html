@@ -61,7 +61,10 @@
             <button type="button" class="quota-refresh" data-codex-refresh>刷新</button>
           </div>
           <div class="quota-windows" data-codex-windows></div>
-          <div class="quota-note">套餐限额百分比 · 每 120 秒同步 · 无法换算为固定 token 数</div>
+          <div class="quota-note">
+            套餐限额百分比 · <span data-codex-refresh-interval>自动同步</span> · 无法换算为固定
+            token 数
+          </div>
         </section>
 
         <div class="hero-grid">
@@ -308,9 +311,20 @@
                     <span class="toggle-track"></span>
                   </span>
                 </label>
+                <label class="field">
+                  <span class="field-label">Codex 刷新间隔</span>
+                  <select id="setting-codex-refresh" aria-describedby="codex-refresh-hint">
+                    <option value="120">120 秒（默认）</option>
+                    <option value="5">5 秒</option>
+                    <option value="1">1 秒（高频）</option>
+                  </select>
+                </label>
+                <p id="codex-refresh-hint" class="settings-hint muted">
+                  保存后生效，无需重启；每次查询结束后等待所选间隔。1
+                  秒适合短时调试，可能触发服务限流；失败仍按 15 / 30 / 60 / 120 秒退避重试。
+                </p>
                 <p class="settings-hint muted">
-                  使用 Codex 现有登录；每 120 秒查询。剩余 20% / 10%
-                  时提醒，遵循系统通知开关与安静时段。
+                  使用 Codex 现有登录。剩余 20% / 10% 时提醒，遵循系统通知开关与安静时段。
                 </p>
 
                 <label class="field switch-field">

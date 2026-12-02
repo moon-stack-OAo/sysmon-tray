@@ -9,6 +9,30 @@ const APP_CONFIG_DIR: &str = "com.sysmon.tray";
 const CONFIG_FILE_NAME: &str = "config.json";
 
 pub const DEFAULT_LHM_BASE_URL: &str = "http://127.0.0.1:8085";
+pub const DEFAULT_CODEX_REFRESH_SECS: u64 = 120;
+
+pub fn default_codex_refresh_secs() -> u64 {
+    DEFAULT_CODEX_REFRESH_SECS
+}
+
+pub fn validate_codex_refresh_secs(secs: u64) -> Result<(), String> {
+    if matches!(secs, 120 | 5 | 1) {
+        Ok(())
+    } else {
+        Err("Codex 刷新间隔仅支持 120、5 或 1 秒".to_string())
+    }
+}
+
+fn deserialize_codex_refresh_secs<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .filter(|secs| validate_codex_refresh_secs(*secs).is_ok())
+        .unwrap_or(DEFAULT_CODEX_REFRESH_SECS))
+}
 
 fn default_notification_enabled() -> bool {
     true
@@ -235,6 +259,11 @@ pub struct AppConfig {
     pub overlay_enabled: bool,
     #[serde(default = "default_codex_enabled")]
     pub codex_enabled: bool,
+    #[serde(
+        default = "default_codex_refresh_secs",
+        deserialize_with = "deserialize_codex_refresh_secs"
+    )]
+    pub codex_refresh_secs: u64,
     /// 是否开机自启
     #[serde(default = "default_autostart_enabled")]
     pub autostart_enabled: bool,
@@ -305,6 +334,7 @@ impl Default for AppConfig {
             lhm_base_url: default_lhm_base_url(),
             overlay_enabled: default_overlay_enabled(),
             codex_enabled: default_codex_enabled(),
+            codex_refresh_secs: default_codex_refresh_secs(),
             autostart_enabled: default_autostart_enabled(),
             overlay_auto_hide: default_overlay_auto_hide(),
             overlay_click_through: default_overlay_click_through(),
@@ -628,11 +658,88 @@ mod tests {
         let path = dir.join("config.json");
         let mut raw = serde_json::to_value(AppConfig::default()).unwrap();
         raw.as_object_mut().unwrap().remove("codexEnabled");
+        raw.as_object_mut().unwrap().remove("codexRefreshSecs");
         raw["overlayMetrics"] = serde_json::json!(["cpu", "mem"]);
         fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
         let cfg = AppConfig::load_from_path(&path).unwrap();
         assert!(cfg.codex_enabled);
+        assert_eq!(cfg.codex_refresh_secs, 120);
         assert_eq!(cfg.overlay_metrics, vec!["cpu", "mem"]);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn codex_refresh_intervals_validate_and_persist() {
+        let dir = test_dir("codex-refresh-round-trip");
+        let path = dir.join("config.json");
+        for secs in [120, 5, 1] {
+            assert!(validate_codex_refresh_secs(secs).is_ok());
+            let cfg = AppConfig {
+                codex_refresh_secs: secs,
+                notification_enabled: false,
+                ..AppConfig::default()
+            };
+            cfg.save_to_path(&path).unwrap();
+            assert_eq!(AppConfig::load_from_path(&path).unwrap(), cfg);
+            let raw: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(raw["codexRefreshSecs"], secs);
+        }
+        for secs in [0, 2, 30, 119, 121, u64::MAX] {
+            assert!(validate_codex_refresh_secs(secs).is_err());
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn invalid_codex_refresh_field_only_falls_back_to_default() {
+        let dir = test_dir("invalid-codex-refresh");
+        let path = dir.join("config.json");
+        let expected = AppConfig {
+            codex_enabled: false,
+            notification_enabled: false,
+            history_range_minutes: 15,
+            ..AppConfig::default()
+        };
+        for invalid in [
+            serde_json::json!(0),
+            serde_json::json!(2),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("5"),
+            serde_json::json!(null),
+            serde_json::json!({}),
+        ] {
+            let mut raw = serde_json::to_value(&expected).unwrap();
+            raw["codexRefreshSecs"] = invalid;
+            fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+            assert_eq!(AppConfig::load_or_default_from(&path), expected);
+            assert!(path.exists());
+            assert!(!backup_path_of(&path).exists());
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn invalid_codex_refresh_transaction_has_no_side_effects() {
+        let dir = test_dir("invalid-codex-refresh-transaction");
+        let path = dir.join("config.json");
+        let cfg = AppConfig {
+            codex_refresh_secs: 5,
+            ..AppConfig::default()
+        };
+        cfg.save_to_path(&path).unwrap();
+        let before = fs::read(&path).unwrap();
+        let shared = std::sync::Mutex::new(cfg.clone());
+        let result = mutate_config_to(&path, &shared, |next| {
+            next.notification_enabled = false;
+            validate_codex_refresh_secs(2)?;
+            next.codex_refresh_secs = 2;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(*shared.lock().unwrap(), cfg);
+        assert_eq!(fs::read(&path).unwrap(), before);
         fs::remove_dir_all(&dir).ok();
     }
 

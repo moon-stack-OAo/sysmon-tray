@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-02
+
+### 新增
+
+- Codex 额度刷新间隔支持在设置中选择 120 秒（默认）、5 秒或 1 秒，保存后生效，无需重启，并持久化到配置。
+- 关闭监测时保留刷新间隔选择，恢复默认时重置为 120 秒；主面板同步提示显示当前生效的间隔。
+
+### 变更
+
+- 正常刷新间隔与查询失败的 15 / 30 / 60 / 120 秒退避独立，切换间隔不跳过已有退避，也不中断或并发堆积在途查询。
+- 增加刷新间隔的配置兼容、设置保存与重置、查询调度及失败退避回归测试。
+
 ## [0.1.10]
 
 ### 变更
@@ -186,7 +198,10 @@
 - NSIS 安装界面支持中英双语选择
 - Release 资源英文命名：`sysmon-tray-setup.exe`、`sysmon-tray-portable.exe`
 
-[Unreleased]: https://github.com/moon-stack-OAo/sysmon-tray/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/moon-stack-OAo/sysmon-tray/compare/v0.1.11...HEAD
+[0.1.11]: https://github.com/moon-stack-OAo/sysmon-tray/compare/v0.1.10...v0.1.11
+[0.1.10]: https://github.com/moon-stack-OAo/sysmon-tray/compare/v0.1.9...v0.1.10
+[0.1.9]: https://github.com/moon-stack-OAo/sysmon-tray/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/moon-stack-OAo/sysmon-tray/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/moon-stack-OAo/sysmon-tray/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/moon-stack-OAo/sysmon-tray/compare/v0.1.5...v0.1.6

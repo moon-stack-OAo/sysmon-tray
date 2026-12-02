@@ -19,6 +19,7 @@ interface QuotaBucket {
 
 interface QuotaSnapshot {
   enabled: boolean;
+  refreshSecs: number;
   refreshing: boolean;
   stale: boolean;
   observedAtMs: number | null;
@@ -100,6 +101,9 @@ export function initializeCodex() {
   const render = (snapshot: QuotaSnapshot) => {
     if (disposed || !isHardwareVisible()) return;
     current = snapshot;
+    document.querySelectorAll<HTMLElement>('[data-codex-refresh-interval]').forEach((node) => {
+      node.textContent = snapshot.enabled ? `每 ${snapshot.refreshSecs} 秒同步` : '自动同步已关闭';
+    });
     const fresh = snapshot.enabled && !snapshot.stale;
     const primaryBucket = snapshot.buckets.find((b) => b.id === 'codex') ?? snapshot.buckets[0];
     for (const position of ['primary', 'secondary']) {

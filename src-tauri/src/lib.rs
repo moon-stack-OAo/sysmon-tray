@@ -10,8 +10,9 @@ mod temperature_lhm;
 
 use alert::{AlertEngine, AlertKind, AlertStatus, AlertThresholds, SharedAlerts};
 use config::{
-    mutate_config, normalize_lhm_base_url, normalize_overlay_metrics, validate_alert_sustain_secs,
-    validate_hotkey, validate_quiet_minute, AppConfig, OverlayEdgeX, OverlayEdgeY, OverlayStyle,
+    default_codex_refresh_secs, mutate_config, normalize_lhm_base_url, normalize_overlay_metrics,
+    validate_alert_sustain_secs, validate_codex_refresh_secs, validate_hotkey, validate_quiet_minute,
+    AppConfig, OverlayEdgeX, OverlayEdgeY, OverlayStyle,
     SharedConfig, DEFAULT_LHM_BASE_URL,
 };
 use history::{history_capacity_for_minutes, history_to_csv, HistoryPoint};
@@ -468,6 +469,8 @@ struct SettingsInput {
     lhm_base_url: String,
     overlay_enabled: bool,
     codex_enabled: bool,
+    #[serde(default = "default_codex_refresh_secs")]
+    codex_refresh_secs: u64,
     autostart_enabled: bool,
     overlay_auto_hide: bool,
     overlay_click_through: bool,
@@ -495,6 +498,7 @@ impl SettingsInput {
             lhm_base_url: DEFAULT_LHM_BASE_URL.to_string(),
             overlay_enabled: false,
             codex_enabled: cfg.codex_enabled,
+            codex_refresh_secs: cfg.codex_refresh_secs,
             autostart_enabled: false,
             overlay_auto_hide: false,
             overlay_click_through: false,
@@ -523,6 +527,7 @@ struct SettingsResponse {
     lhm_base_url: String,
     overlay_enabled: bool,
     codex_enabled: bool,
+    codex_refresh_secs: u64,
     autostart_enabled: bool,
     overlay_auto_hide: bool,
     overlay_click_through: bool,
@@ -540,6 +545,7 @@ struct SettingsResponse {
 
 /// 设置页聚合保存：全部校验与可失败操作通过后仅落盘一次，避免中途失败导致部分生效
 fn apply_settings_impl(app: &AppHandle, input: SettingsInput) -> Result<SettingsResponse, String> {
+    validate_codex_refresh_secs(input.codex_refresh_secs)?;
     let alerts = app.state::<SharedAlerts>();
     let monitor = app.state::<SharedMonitor>();
     let config = app.state::<SharedConfig>();
@@ -586,6 +592,7 @@ fn apply_settings_impl(app: &AppHandle, input: SettingsInput) -> Result<Settings
         next.lhm_base_url = normalized_lhm.clone();
         next.overlay_enabled = input.overlay_enabled;
         next.codex_enabled = input.codex_enabled;
+        next.codex_refresh_secs = input.codex_refresh_secs;
         next.autostart_enabled = input.autostart_enabled;
         next.overlay_auto_hide = input.overlay_auto_hide;
         next.overlay_click_through = input.overlay_click_through;
@@ -633,7 +640,8 @@ fn apply_settings_impl(app: &AppHandle, input: SettingsInput) -> Result<Settings
     let _ = app.emit("overlay-click-through-changed", input.overlay_click_through);
     let _ = app.emit("overlay-style-changed", parsed_style.as_str());
     let _ = app.emit("overlay-metrics-changed", overlay_metrics.clone());
-    app.state::<SharedCodex>().settings_changed(input.codex_enabled);
+    app.state::<SharedCodex>()
+        .settings_changed(input.codex_enabled, input.codex_refresh_secs);
     publish_codex_state(app, &app.state::<SharedCodex>());
     let _ = app.emit("codex-settings-changed", input.codex_enabled);
 
@@ -659,6 +667,7 @@ fn apply_settings_impl(app: &AppHandle, input: SettingsInput) -> Result<Settings
         lhm_base_url: normalized_lhm,
         overlay_enabled: input.overlay_enabled,
         codex_enabled: input.codex_enabled,
+        codex_refresh_secs: input.codex_refresh_secs,
         autostart_enabled: input.autostart_enabled,
         overlay_auto_hide: input.overlay_auto_hide,
         overlay_click_through: input.overlay_click_through,
@@ -2022,6 +2031,32 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn codex_refresh_defaults_and_settings_payload_are_compatible() {
+        assert_eq!(SettingsInput::defaults().codex_refresh_secs, 120);
+        let mut raw = serde_json::to_value(AppConfig::default()).unwrap();
+        raw["thresholds"] = raw["alert"].clone();
+        raw.as_object_mut().unwrap().remove("codexRefreshSecs");
+        let old: SettingsInput = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(old.codex_refresh_secs, 120);
+        for secs in [120, 5, 1] {
+            raw["codexRefreshSecs"] = serde_json::json!(secs);
+            let input: SettingsInput = serde_json::from_value(raw.clone()).unwrap();
+            assert_eq!(input.codex_refresh_secs, secs);
+            assert!(validate_codex_refresh_secs(input.codex_refresh_secs).is_ok());
+        }
+        raw["codexRefreshSecs"] = serde_json::json!(2);
+        let invalid: SettingsInput = serde_json::from_value(raw.clone()).unwrap();
+        assert!(validate_codex_refresh_secs(invalid.codex_refresh_secs).is_err());
+        raw["codexRefreshSecs"] = serde_json::json!("5");
+        assert!(serde_json::from_value::<SettingsInput>(raw).is_err());
+    }
 }
 
 #[cfg(test)]
